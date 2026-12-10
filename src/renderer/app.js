@@ -63,7 +63,7 @@ const history = { stack: [], index: -1 };
 
 function snapshot() {
   return JSON.stringify({
-    sources: state.sources.map((s) => ({ id: s.id, offset: s.offset })),
+    sources: state.sources.map((s) => ({ id: s.id, offset: s.offset, pre: s.pre || null })),
     canvas: state.canvas,
     tiles: state.tiles,
     output: state.output,
@@ -87,12 +87,16 @@ function restore(snap) {
   // ソースの追加/削除は履歴の対象外 (ファイル実体があるため)。存在するものだけ復元
   for (const s of d.sources) {
     const cur = sourceById(s.id);
-    if (cur) cur.offset = s.offset;
+    if (cur) {
+      cur.offset = s.offset;
+      cur.pre = s.pre;
+    }
   }
   state.canvas = d.canvas;
   state.tiles = d.tiles.filter((t) => sourceById(t.sourceId));
   state.output = d.output;
   if (!tileById(state.selected)) state.selected = null;
+  renderSources(); // 開始位置・前処理の入力欄を戻す
   refreshAll();
   syncFormsFromState();
 }
@@ -179,9 +183,42 @@ function removeSource(s) {
 /** 描画に使うフレーム: 再生できるソースは動画そのもの、できない形式はサムネイル (静止画) */
 function frameOf(s) {
   const v = s && s.probe ? Player.drawable(s.id) : null;
-  if (v) return { img: v, scale: v.videoWidth / s.probe.width };
-  if (s && s.thumb) return { img: s.thumb.img, scale: s.thumb.scale };
-  return null;
+  let fr = null;
+  if (v) fr = { img: v, scale: v.videoWidth / s.probe.width, key: `v${v.currentTime}` };
+  else if (s && s.thumb) fr = { img: s.thumb.img, scale: s.thumb.scale, key: `t${s.thumb.time}:${s.thumb.url.length}` };
+  if (!fr) return null;
+  return applyPre(s, fr);
+}
+
+/**
+ * 前処理 (書き出しの command.js と同じ内容) を画面用のフレームにかける。
+ * 映像全体を上へシフトし (下の空いた部分は黒)、下端に黒帯を重ねる。結果はソースごとに 1 枚の canvas にキャッシュする
+ */
+const preCache = new Map();
+function applyPre(s, fr) {
+  const pre = s.pre || {};
+  const bar = pre.bar || 0;
+  const shift = pre.shift || 0;
+  if (!bar && !shift) return { img: fr.img, scale: fr.scale };
+  const w = Math.round(s.probe.width * fr.scale);
+  const h = Math.round(s.probe.height * fr.scale);
+  let c = preCache.get(s.id);
+  if (!c) {
+    c = { cv: document.createElement('canvas'), key: '' };
+    preCache.set(s.id, c);
+  }
+  const key = `${fr.key}|${bar}|${shift}|${w}x${h}`;
+  if (c.key !== key) {
+    c.cv.width = w;
+    c.cv.height = h;
+    const ctx = c.cv.getContext('2d');
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(fr.img, 0, -shift * fr.scale, w, h);
+    ctx.fillRect(0, h - bar * fr.scale, w, bar * fr.scale);
+    c.key = key;
+  }
+  return { img: c.cv, scale: fr.scale };
 }
 
 const thumbQueue = new Map();
@@ -254,6 +291,10 @@ function renderSources(thumbOnly = false) {
         <button class="small" data-act="split" title="このソースだけを分割配置">分割…</button>
         <button class="small" data-act="replace" title="別のファイルに差し替え (タイルはそのまま)">差替</button>
         <button class="small icon danger" data-act="remove" title="このソースを削除" aria-label="このソースを削除">✕</button>
+      </div>
+      <div class="ctrl pre" title="前処理: 映像全体を上へずらし (下の空いた部分は黒)、下端に黒帯を重ねます。書き出しにも反映されます">
+        <label>下の黒帯 <span class="unit">px</span><input type="number" step="2" min="0" data-pre="bar" value="${(s.pre && s.pre.bar) || 0}"></label>
+        <label>上へシフト <span class="unit">px</span><input type="number" step="2" min="0" data-pre="shift" value="${(s.pre && s.pre.shift) || 0}"></label>
       </div>`;
     const off = card.querySelector('input');
     off.addEventListener('change', () => {
@@ -261,6 +302,13 @@ function renderSources(thumbOnly = false) {
       loadThumb(s);
       commit();
     });
+    card.querySelectorAll('[data-pre]').forEach((input) => input.addEventListener('change', () => {
+      const h = s.probe ? s.probe.height : 0;
+      const v = Math.max(0, Math.min(h, Math.round((Number(input.value) || 0) / 2) * 2)); // 偶数 (4:2:0 の色差に合わせる)
+      input.value = v;
+      s.pre = { bar: 0, shift: 0, ...(s.pre || {}), [input.dataset.pre]: v };
+      commit();
+    }));
     card.querySelector('[data-act=split]').onclick = () => openSplitDialog(null, s.id);
     card.querySelector('[data-act=replace]').onclick = () => replaceSource(s);
     card.querySelector('[data-act=remove]').onclick = () => removeSource(s);
@@ -377,9 +425,10 @@ function updateSplitPreview() {
     const y = oy + t.dest.y * sc;
     const w = t.dest.w * sc;
     const h = t.dest.h * sc;
-    if (s.thumb) {
+    const fr = frameOf(s);
+    if (fr) {
       ctx.globalAlpha = isNew ? 1 : 0.35;
-      ctx.drawImage(s.thumb.img, t.crop.x * s.thumb.scale, t.crop.y * s.thumb.scale, t.crop.w * s.thumb.scale, t.crop.h * s.thumb.scale, x, y, w, h);
+      ctx.drawImage(fr.img, t.crop.x * fr.scale, t.crop.y * fr.scale, t.crop.w * fr.scale, t.crop.h * fr.scale, x, y, w, h);
       ctx.globalAlpha = 1;
     }
     ctx.strokeStyle = s.color;
@@ -979,7 +1028,7 @@ function buildJob() {
     }
   }
   return {
-    sources: state.sources.map((s) => ({ path: s.path, offset: s.offset || 0, probe: s.probe })),
+    sources: state.sources.map((s) => ({ path: s.path, offset: s.offset || 0, pre: s.pre || null, probe: s.probe })),
     canvas: { ...state.canvas },
     tiles: state.tiles.map((t) => ({ source: sourceIndex(t.sourceId), crop: t.crop, dest: t.dest, label: t.label })),
     output: {
@@ -1229,7 +1278,7 @@ function projectData() {
   return {
     app: 'MIR-app',
     version: 1,
-    sources: state.sources.map((s) => ({ path: s.path, offset: s.offset || 0 })),
+    sources: state.sources.map((s) => ({ path: s.path, offset: s.offset || 0, pre: s.pre || null })),
     canvas: state.canvas,
     tiles: state.tiles.map((t) => ({ source: sourceIndex(t.sourceId), label: t.label, crop: t.crop, dest: t.dest })),
     output: { ...state.output, audio: { mode: state.output.audio.mode, source: sourceIndex(state.output.audio.sourceId) } },
@@ -1272,7 +1321,7 @@ async function openProject() {
   App.applyState(d.workspaces || null);
   const missing = [];
   for (const [i, src] of (d.sources || []).entries()) {
-    const s = { id: newId(), path: src.path, name: src.path.split(/[\\/]/).pop(), offset: src.offset || 0, probe: null, thumb: null, color: COLORS[i % COLORS.length], missing: true };
+    const s = { id: newId(), path: src.path, name: src.path.split(/[\\/]/).pop(), offset: src.offset || 0, pre: src.pre || null, probe: null, thumb: null, color: COLORS[i % COLORS.length], missing: true };
     try {
       if (await api.exists(src.path)) {
         s.probe = await api.probe(src.path);
@@ -1520,6 +1569,7 @@ window.LayoutWorkspace = {
       width: s.probe.width,
       height: s.probe.height,
       frame: () => frameOf(s),
+      pre: () => ({ bar: (s.pre && s.pre.bar) || 0, shift: (s.pre && s.pre.shift) || 0 }), // 前処理 (px)
     }));
   },
 };

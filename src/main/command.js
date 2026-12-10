@@ -272,6 +272,10 @@ function buildPlan(job, caps, opts = {}) {
     // シーク後の先頭フレームの時刻を 0 に揃える (ソース間の同期と overlay の先頭フレーム欠けを防ぐ)
     const chain = ['setpts=PTS-STARTPTS'];
     if (Math.abs((s.probe.fpsValue || fpsVal) - fpsVal) > 0.001) chain.push(`fps=${fps}`);
+    // 前処理: 映像全体を上へシフト (上端ははみ出た分を切り、下の空いた部分は黒) → 下端に黒帯
+    const pre = normalizePre(s.pre, s.probe.height);
+    if (pre.shift > 0) chain.push(`crop=iw:ih-${pre.shift}:0:${pre.shift}`, `pad=iw:ih+${pre.shift}:0:0:color=black`);
+    if (pre.bar > 0) chain.push(`drawbox=x=0:y=ih-${pre.bar}:w=iw:h=${pre.bar}:color=black:t=fill`);
     const labels = Array.from({ length: count }, (_, k) => `s${ii}_${k}`);
     if (count > 1) chain.push(`split=${count}`);
     g.push(`[${ii}:v:0]${chain.join(',')}${labels.map((l) => `[${l}]`).join('')}`);
@@ -433,9 +437,15 @@ function sameAudioEncoder(a) {
   return map[a.codec] || null;
 }
 
+/** 前処理の値を整える: 0〜映像の高さ、4:2:0 の色差に合わせて偶数 */
+function normalizePre(pre, height) {
+  const even = (v) => Math.max(0, Math.min(height || 0, Math.round((Number(v) || 0) / 2) * 2));
+  return { bar: even(pre && pre.bar), shift: even(pre && pre.shift) };
+}
+
 function replaceExt(p, ext) {
   const cur = path.extname(p);
   return (cur ? p.slice(0, -cur.length) : p) + '.' + ext;
 }
 
-module.exports = { buildPlan, parseRate, estimateBitrate, resolveDuration, replaceExt, primarySourceIndex };
+module.exports = { normalizePre, buildPlan, parseRate, estimateBitrate, resolveDuration, replaceExt, primarySourceIndex };

@@ -262,6 +262,8 @@ dialog::backdrop { background: rgba(0,0,0,.55); }
 .source-card .ctrl { display: flex; gap: var(--sp-1); align-items: center; margin-top: var(--sp-2); }
 .source-card .ctrl label { flex-direction: row; flex-wrap: nowrap; align-items: center; margin: 0; gap: var(--sp-1); flex: 1; white-space: nowrap; }
 .source-card .ctrl label > input { flex-basis: auto; }
+.source-card .ctrl.pre { margin-top: var(--sp-1); }
+.source-card .ctrl.pre input { width: 56px; }
 .source-card .ctrl input { width: 64px; height: var(--h-sm); padding: 0 var(--sp-1); }
 
 .preset-list { display: flex; flex-direction: column; gap: var(--sp-2); }

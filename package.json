@@ -1,7 +1,7 @@
 {
   "name": "mir-app",
   "productName": "MIR-app",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "動画を分割・再レイアウトして書き出す Electron アプリ (FFmpeg 内蔵)",
   "main": "src/main/main.js",
   "license": "GPL-3.0-or-later",

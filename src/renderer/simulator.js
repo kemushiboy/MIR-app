@@ -182,6 +182,29 @@ window.SimulatorWorkspace = (() => {
     setContent(strip.canvas, x, h, `ソース動画 ${list.length} 本`);
   }
 
+  /**
+   * 前処理 (下の黒帯・上へシフト) の実寸。壁に映した映像の大きさから、ソースの 1px が何 m かを求めて換算する。
+   * 上へシフトしても下の空いた部分は黒になるため、下端に見える黒の高さは「黒帯」と「シフト」の大きい方
+   */
+  function preSizes() {
+    if (S.source.kind !== 'sources' || content.el !== strip.canvas || !strip.segs.length) return [];
+    const p = contentPlacement();
+    const [c0, cy0, c1, cy1] = p.crop;
+    const contentH = p.h / (cy1 - cy0); // 映像全体の高さ (m)
+    return strip.segs.map((seg) => {
+      const pre = seg.src.pre ? seg.src.pre() : { bar: 0, shift: 0 };
+      const mPerPx = contentH / seg.src.height;
+      const blackPx = Math.max(pre.bar, pre.shift);
+      const visible = Math.max(0, blackPx * mPerPx - (1 - cy1) * contentH); // 全面に拡大で下が切れる分を除く
+      return {
+        seg, bar: pre.bar, shift: pre.shift, blackPx,
+        barM: pre.bar * mPerPx, shiftM: pre.shift * mPerPx, blackM: visible,
+        u0: Math.max(seg.x / strip.canvas.width, c0), u1: Math.min((seg.x + seg.w) / strip.canvas.width, c1),
+      };
+    }).filter((s) => s.u1 > s.u0);
+  }
+  const cm = (m) => `${Math.round(m * 100)}cm`;
+
   function paintStrip() {
     const ctx = strip.canvas.getContext('2d');
     ctx.fillStyle = '#000';
@@ -375,6 +398,29 @@ window.SimulatorWorkspace = (() => {
         if (T.scale > 12) label(ctx, seg.src.label, toX(Math.max(u0, c0)) + 6, Y(p.y + p.h) + 20, col.text, 'left');
       }
       ctx.setLineDash([]);
+    }
+    // 前処理の黒 (下端) の実寸。全ソースが同じ値なら左端に 1 つ、違えばプロジェクターの区画ごとに表示
+    {
+      const sizes = preSizes().filter((s) => s.blackM > 0);
+      const same = sizes.length > 0 && sizes.every((s) => s.blackPx === sizes[0].blackPx);
+      const p = contentPlacement();
+      const [c0, , c1] = p.crop;
+      const toX = (u) => X(p.x + ((u - c0) / (c1 - c0)) * p.w);
+      for (const s of same ? [sizes[0]] : sizes) {
+        // 拡大して区画の左端が画面外に出ても、寸法線は画面内 (区画の範囲内) に置く
+        const x = Math.round(Math.min(Math.max(toX(s.u0) + 18, 60), toX(s.u1) - 24)) + 0.5;
+        const yb = Y(p.y);
+        const yt = Y(p.y + s.blackM);
+        ctx.strokeStyle = col.guide;
+        ctx.lineWidth = 1;
+        if (yb - yt >= 8) arrow(ctx, x, yb - 1, x, yt + 1);
+        ctx.beginPath();
+        ctx.moveTo(x - 6, Math.round(yt) + 0.5);
+        ctx.lineTo(x + 6, Math.round(yt) + 0.5);
+        ctx.stroke();
+        const who = same ? '' : `${s.seg.src.label} `;
+        label(ctx, `${who}下端の黒 ${cm(s.blackM)} (${s.blackPx}px)`, x + 10, Math.min(yt - 4, yb - 4), col.guide, 'left');
+      }
     }
     // インタラクション範囲
     if (S.showZones) {
@@ -766,8 +812,17 @@ window.SimulatorWorkspace = (() => {
       : content.still ? 'この形式はアプリ内で再生できないため静止画で表示します。再生位置スライダーでフレームを選べます。' : '動画は再生ボタンで再生できます (音声なし)。';
     const ratio = content.w ? content.w / content.h : 0;
     const below = S.wall.bottom < 0 ? ` / 映像の下端 ${(-S.wall.bottom).toFixed(2)}m は床より下 (隠れる部分)` : '';
+    const sizes = preSizes().filter((s) => s.bar || s.shift);
+    const describe = (s) => [
+      s.bar ? `黒帯 ${s.bar}px ≈ ${cm(s.barM)}` : '',
+      s.shift ? `上へシフト ${s.shift}px ≈ ${cm(s.shiftM)}` : '',
+    ].filter(Boolean).join('・');
+    const same = sizes.length > 0 && sizes.length === strip.segs.length && sizes.every((s) => s.bar === sizes[0].bar && s.shift === sizes[0].shift);
+    const pre = !sizes.length ? ''
+      : same ? ` / 前処理: ${describe(sizes[0])}`
+      : ` / 前処理: ${sizes.map((s) => `${s.seg.src.label} ${describe(s)}`).join('、')}`;
     $('simAspect').textContent = ratio
-      ? `映像 ${content.w}×${content.h} (横縦比 ${ratio.toFixed(2)}) / 壁面の横縦比 ${(S.wall.width / S.wall.height).toFixed(2)}${below}`
+      ? `映像 ${content.w}×${content.h} (横縦比 ${ratio.toFixed(2)}) / 壁面の横縦比 ${(S.wall.width / S.wall.height).toFixed(2)}${below}${pre}`
       : '';
     syncTimeUi();
   }

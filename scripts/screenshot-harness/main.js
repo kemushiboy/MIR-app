@@ -8,6 +8,10 @@ const { app, BrowserWindow } = require('electron');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const OUT = path.join(ROOT, 'docs', 'images');
+// ほかのウィンドウの裏にあっても描画を止めない (止まると古い画面が撮れてしまう)
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
 require(path.join(ROOT, 'src', 'main', 'main.js'));
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -17,12 +21,15 @@ app.whenReady().then(async () => {
   let w;
   for (let i = 0; i < 50 && !(w = BrowserWindow.getAllWindows()[0]); i++) await wait(200);
   w.setContentSize(1600, 920);
+  w.webContents.setBackgroundThrottling(false);
+  w.show();
   w.center();
   const js = (code) => w.webContents.executeJavaScript(code);
   const shot = async (name) => {
     // ステータスバーに環境固有の情報 (ファイルのパスや GPU 名) が出ないようにする
     await js("setStatus('準備完了')");
-    await wait(400);
+    w.webContents.invalidate();
+    await wait(800);
     const img = await w.webContents.capturePage();
     fs.writeFileSync(path.join(OUT, `${name}.png`), img.toPNG());
     console.log('saved', name);
