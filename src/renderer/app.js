@@ -132,6 +132,7 @@ async function addSources(paths) {
       const s = {
         id: newId(), path: p, name: probe.name, offset: 0, probe, thumb: null,
         color: COLORS[state.sources.length % COLORS.length], missing: false,
+        pre: { bar: 0, shift: 0, auto: true }, // 黒帯は下の applyDefaultBars() で実寸から決める
       };
       state.sources.push(s);
       if (state.output.audio.sourceId == null && probe.audio.length) state.output.audio.sourceId = s.id;
@@ -142,8 +143,43 @@ async function addSources(paths) {
       setStatus(`読み込めません: ${p} — ${e.message}`, 'err');
     }
   }
+  applyDefaultBars();
   renderSources();
   commit();
+}
+
+/** 追加したソースに最初から入れる下の黒帯の高さ (投影したときの実寸) */
+const DEFAULT_BAR_CM = 5;
+
+/**
+ * 投影シミュレーターの壁に映したとき、ソース s の 1px が何 m になるか。
+ * シミュレーターと同じく、ソースを追加順に左から横に並べた帯を壁に合わせる (simulator.js の contentPlacement())。
+ * シミュレーターのタブをまだ開いていなければ、その既定の壁 (19.69m × 2.77m、全体を表示) で計算する
+ */
+function metersPerSourcePx(s) {
+  const sim = App.collectState().simulator;
+  const wall = { width: 19.69, height: 2.77, fit: 'contain', ...((sim && sim.wall) || {}) };
+  const list = state.sources.filter((x) => x.probe && !x.missing);
+  const aspect = list.reduce((a, x) => a + x.probe.width / x.probe.height, 0);
+  if (!aspect || !s.probe) return 0;
+  const fitW = wall.width / aspect; // 帯の幅を壁に合わせたときの高さ (m)
+  const contentH = wall.fit === 'stretch' ? wall.height
+    : wall.fit === 'cover' ? Math.max(fitW, wall.height)
+      : Math.min(fitW, wall.height);
+  return contentH / s.probe.height;
+}
+
+/**
+ * 黒帯を自分で変えていないソース (pre.auto) に、実寸 DEFAULT_BAR_CM 相当の px を入れる。
+ * px は並べたソース全体の大きさで変わるので、ソースを追加・削除するたびに計算し直す
+ */
+function applyDefaultBars() {
+  for (const s of state.sources) {
+    if (!s.pre || !s.pre.auto || !s.probe) continue;
+    const m = metersPerSourcePx(s);
+    const px = m > 0 ? Math.round(DEFAULT_BAR_CM / 100 / m / 2) * 2 : 0; // 偶数 (4:2:0 の色差に合わせる)
+    s.pre.bar = Math.max(0, Math.min(s.probe.height, px));
+  }
 }
 
 async function replaceSource(s) {
@@ -176,6 +212,7 @@ function removeSource(s) {
     state.output.audio.sourceId = a ? a.id : null;
   }
   if (!tileById(state.selected)) state.selected = null;
+  applyDefaultBars();
   renderSources();
   commit();
 }
@@ -292,7 +329,7 @@ function renderSources(thumbOnly = false) {
         <button class="small" data-act="replace" title="別のファイルに差し替え (タイルはそのまま)">差替</button>
         <button class="small icon danger" data-act="remove" title="このソースを削除" aria-label="このソースを削除">✕</button>
       </div>
-      <div class="ctrl pre" title="前処理: 映像全体を上へずらし (下の空いた部分は黒)、下端に黒帯を重ねます。書き出しにも反映されます">
+      <div class="ctrl pre" title="前処理: 映像全体を上へずらし (下の空いた部分は黒)、下端に黒帯を重ねます。書き出しにも反映されます。追加した時点で、投影したときの実寸 ${DEFAULT_BAR_CM}cm 相当の黒帯が入ります">
         <label>下の黒帯 <span class="unit">px</span><input type="number" step="2" min="0" data-pre="bar" value="${(s.pre && s.pre.bar) || 0}"></label>
         <label>上へシフト <span class="unit">px</span><input type="number" step="2" min="0" data-pre="shift" value="${(s.pre && s.pre.shift) || 0}"></label>
       </div>`;
@@ -307,6 +344,7 @@ function renderSources(thumbOnly = false) {
       const v = Math.max(0, Math.min(h, Math.round((Number(input.value) || 0) / 2) * 2)); // 偶数 (4:2:0 の色差に合わせる)
       input.value = v;
       s.pre = { bar: 0, shift: 0, ...(s.pre || {}), [input.dataset.pre]: v };
+      if (input.dataset.pre === 'bar') delete s.pre.auto; // 自分で決めた黒帯は自動で計算し直さない
       commit();
     }));
     card.querySelector('[data-act=split]').onclick = () => openSplitDialog(null, s.id);
